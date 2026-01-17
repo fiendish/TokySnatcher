@@ -51,9 +51,9 @@ class RichArgumentParser(argparse.ArgumentParser):
     def print_help(self, file=None):
         """Print beautiful Rich-formatted help."""
 
-        console.print("\nAn extremely fast Tokybook downloader.\n")
+        console.print("\nAn extremely fast GalaxyAudiobook downloader.\n")
         console.print(
-            "[bold green]Usage:[/bold green] [yellow]tokysnatcher[/yellow] [cyan][OPTIONS][cyan]\n"
+            "[bold green]Usage:[/bold green] [yellow]galaxysnatcher[/yellow] [cyan][OPTIONS][cyan]\n"
         )
         console.print("[bold green]Options:[/bold green]")
 
@@ -88,14 +88,14 @@ class RichArgumentParser(argparse.ArgumentParser):
 
 def print_usage_hint():
     """Print a quick usage hint."""
-    console.print("\n[dim cyan]📖 For full help: tokysnatcher --help[/dim cyan]")
+    console.print("\n[dim cyan]📖 For full help: galaxysnatcher --help[/dim cyan]")
 
 
 def validate_url(url: str) -> str:
     """Validate and return a validated url."""
     # More robust check (allows http, https, www, non-www)
-    if "tokybook.com" not in url:
-        raise ValueError(f"Invalid URL: {url}. Must be a tokybook.com URL")
+    if "galaxyaudiobook.com" not in url:
+        raise ValueError(f"Invalid URL: {url}. Must be a galaxyaudiobook.com URL")
 
     # Ensure protocol is present for requests library later
     if not url.startswith("http"):
@@ -106,8 +106,8 @@ def validate_url(url: str) -> str:
 def parse_arguments() -> argparse.Namespace:
     """Parse command line arguments."""
     parser = RichArgumentParser(
-        description="TokySnatcher - Download Audiobooks from TokyBook",
-        prog="tokysnatcher",
+        description="GalaxySnatcher - Download Audiobooks from GalaxyAudiobook",
+        prog="galaxysnatcher",
     )
 
     parser.add_argument(
@@ -185,7 +185,7 @@ def handle_interactive_action(config: DownloadConfig) -> None:
 
     while True:
         console.print(
-            "[bold magenta]Welcome to TokySnatcher Interactive Mode![/bold magenta]\n"
+            "[bold magenta]Welcome to GalaxySnatcher Interactive Mode![/bold magenta]\n"
         )
 
         search_label = "🔍 Search Books"
@@ -226,7 +226,7 @@ def get_validated_input() -> Optional[str]:
 
 
 def main() -> None:
-    """Main entry point for TokySnatcher."""
+    """Main entry point for GalaxySnatcher."""
     check_ffmpeg()
 
     # Let argparse handle the help flag automatically via CustomHelpAction

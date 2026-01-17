@@ -21,233 +21,7 @@ def _create_standardized_filename(chapter_index: int, book_title: str) -> str:
     return f"{chapter_num} - {title_case_book_title}"
 
 
-def _parse_hls_playlist(playlist_url: str, headers: dict) -> list[str]:
-    """Parse HLS playlist and return list of segment URLs."""
-    import traceback
-
-    logger = logging.getLogger(__name__)
-
-    logging.debug(f"Request headers: {headers}")
-
-    headers_copy = headers.copy()
-    headers_copy["X-Track-Src"] = playlist_url.replace("https://tokybook.com", "")
-
-    logging.debug(f"Modified headers for X-Track-Src: {headers_copy}")
-
-    try:
-        response = requests.get(playlist_url, headers=headers_copy, timeout=30)
-        logging.debug(f"HTTP {response.status_code} from {playlist_url}")
-        logging.debug(f"Response headers: {dict(response.headers)}")
-
-        response.raise_for_status()
-
-        playlist_text = response.text
-        logging.debug(
-            f"Playlist content ({len(playlist_text)} chars): {playlist_text[:200]}..."
-        )
-
-        base_url = playlist_url.rsplit("/", 1)[0] + "/"
-        logging.debug(f"Base URL for relative segments: {base_url}")
-
-        segments = []
-        for line in playlist_text.splitlines():
-            line = line.strip()
-            if (
-                line
-                and not line.startswith("#")
-                and (line.startswith("http") or line.startswith("https"))
-            ):
-                logging.debug(f"Absolute segment URL: {line}")
-                segments.append(line)
-            elif line and not line.startswith("#") and not line.startswith("http"):
-                full_url = base_url + line
-                logging.debug(f"Relative segment URL resolved: {line} → {full_url}")
-                segments.append(full_url)
-
-        logging.debug(f"Found {len(segments)} total segments")
-        if not segments:
-            raise ValueError("No segments found in HLS playlist")
-
-        logging.info(f"Successfully parsed {len(segments)} segments for chapter")
-        return segments
-
-    except requests.HTTPError as e:
-        logger.error(f"HTTP {e.response.status_code} for playlist URL: {playlist_url}")
-        logger.error(
-            f"Response headers: {dict(e.response.headers) if hasattr(e.response, 'headers') else 'None'}"
-        )
-        logger.error(
-            f"Response body: {e.response.text[:500] if hasattr(e.response, 'text') else 'None'}"
-        )
-        raise
-    except requests.RequestException as e:
-        logger.error(f"Network error fetching playlist: {playlist_url}")
-        logger.error(f"Error details: {str(e)}")
-        logger.error(f"Error type: {type(e).__name__}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error parsing playlist: {playlist_url}")
-        logger.error(f"Error details: {str(e)}")
-        logger.error(f"Full traceback:\n{traceback.format_exc()}")
-        raise
-
-
-def download_segments_sequential(
-    segments: list[str],
-    mp3_filename: Path,
-    download_headers: dict,
-    item: dict,
-    chapter_index: int,
-    total_segments: int,
-    progress_callback: Optional[Callable[..., Any]] = None,
-) -> bool:
-    """Download HLS segments sequentially and write to file."""
-    downloaded_segments = [0]  # Use list to allow modification in nested function
-
-    with mp3_filename.open("wb") as f:
-        for segment_url in segments:
-            if _shutdown_requested:
-                if mp3_filename.exists():
-                    mp3_filename.unlink()
-                return False
-
-            # Add X-Track-Src for each segment
-            seg_headers = download_headers.copy()
-            seg_headers["X-Track-Src"] = segment_url.replace("https://tokybook.com", "")
-
-            # Log each TS segment URL being downloaded
-            logging.debug(f"Downloading TS segment: {segment_url}")
-
-            seg_response = requests.get(
-                segment_url, headers=seg_headers, stream=True, timeout=30
-            )
-            seg_response.raise_for_status()
-
-            # Write segment data
-            for chunk in seg_response.iter_content(chunk_size=8192):
-                if chunk:
-                    f.write(chunk)
-
-            # Update progress
-            downloaded_segments[0] += 1
-            progress_pct = int((downloaded_segments[0] / total_segments) * 100)
-            if progress_callback is None:
-                logging.info(
-                    f"Downloaded segment {downloaded_segments[0]}/{total_segments} for {item['name']} - {progress_pct}% complete"
-                )
-            else:
-                progress_callback(
-                    chapter_index,
-                    progress_pct,
-                    downloaded_segments[0] == total_segments,
-                )
-
-    return True
-
-
-def download_segments_concurrent(
-    segments: list[str],
-    mp3_filename: Path,
-    download_headers: dict,
-    item: dict,
-    chapter_index: int,
-    total_segments: int,
-    progress_callback: Optional[Callable[..., Any]] = None,
-    max_concurrent_segments: int = 4,
-) -> bool:
-    """Download HLS segments concurrently and write to file."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    import threading
-
-    downloaded_segments = [0]  # Use list to allow modification in nested function
-    segment_data: list[Optional[bytes]] = [
-        None
-    ] * total_segments  # List to store segment data in correct order
-    progress_lock = threading.Lock()
-
-    def download_segment(segment_index, segment_url):
-        if _shutdown_requested:
-            return None
-
-        # Add X-Track-Src for each segment
-        seg_headers = download_headers.copy()
-        seg_headers["X-Track-Src"] = segment_url.replace("https://tokybook.com", "")
-
-        # Log each TS segment URL being downloaded
-        logging.debug(f"Downloading TS segment: {segment_url}")
-
-        seg_response = requests.get(
-            segment_url, headers=seg_headers, stream=True, timeout=30
-        )
-        seg_response.raise_for_status()
-
-        # Read all segment data with shutdown checks
-        data = b""
-        for chunk in seg_response.iter_content(chunk_size=8192):
-            if _shutdown_requested:
-                return None  # Abort this segment
-            if chunk:
-                data += chunk
-
-        # Store data in correct position and update progress
-        segment_data[segment_index] = data
-
-        with progress_lock:
-            downloaded_segments[0] += 1
-            progress_pct = int((downloaded_segments[0] / total_segments) * 100)
-            if progress_callback is None:
-                logging.info(
-                    f"Downloaded segment {downloaded_segments[0]}/{total_segments} for {item['name']} - {progress_pct}% complete"
-                )
-            else:
-                progress_callback(
-                    chapter_index,
-                    progress_pct,
-                    downloaded_segments[0] == total_segments,
-                )
-
-        return data
-
-    # Download segments concurrently
-    with ThreadPoolExecutor(max_workers=max_concurrent_segments) as executor:
-        futures = [
-            executor.submit(download_segment, i, segment_url)
-            for i, segment_url in enumerate(segments)
-        ]
-
-        # Wait for all downloads to complete
-        try:
-            for future in as_completed(futures):
-                if _shutdown_requested:
-                    # Cancel all pending futures
-                    for f in futures:
-                        f.cancel()
-                    if mp3_filename.exists():
-                        mp3_filename.unlink()
-                    return False
-                future.result()  # Raise any exceptions
-        except KeyboardInterrupt:
-            # Cancel all pending futures on keyboard interrupt
-            for f in futures:
-                f.cancel()
-            if mp3_filename.exists():
-                mp3_filename.unlink()
-            return False
-
-    # Write segments to file in correct order
-    with mp3_filename.open("wb") as f:
-        for data in segment_data:
-            if data is None:
-                # This shouldn't happen if all downloads succeeded
-                if mp3_filename.exists():
-                    mp3_filename.unlink()
-                return False
-            f.write(data)
-
-    return True
-
-
-def download_hls_chapter_core(
+def download_mp3_chapter_core(
     item: dict,
     download_headers: dict,
     download_folder: Path,
@@ -255,9 +29,8 @@ def download_hls_chapter_core(
     book_title: str,
     progress_callback: Optional[Callable[..., Any]] = None,
     total_chapters: Optional[int] = None,
-    max_concurrent_segments: int = 4,
 ) -> tuple[str, bool]:
-    """Core download logic shared between all download functions.
+    """Core download logic for direct MP3 files.
 
     Args:
         item: Chapter info dict with 'name' and 'url' keys
@@ -267,7 +40,6 @@ def download_hls_chapter_core(
         book_title: Book title for filename generation
         progress_callback: Callable for progress updates (optional)
         total_chapters: Total number of chapters (optional for verbose logging)
-        max_concurrent_segments: Maximum concurrent segment downloads per chapter
 
     Returns:
         tuple[str, bool]: (chapter_name, success)
@@ -288,44 +60,50 @@ def download_hls_chapter_core(
             logging.info(
                 f"Starting download: {item['name']} (Chapter {chapter_index + 1}/{total_chapters})"
             )
-            logging.debug(f"Fetching HLS playlist: {item['url']}")
+            logging.debug(f"Downloading from: {item['url']}")
 
-        segments = _parse_hls_playlist(item["url"], download_headers)
+        # Download the MP3 file
+        response = requests.get(
+            item["url"], headers=download_headers, stream=True, timeout=30
+        )
+        response.raise_for_status()
 
-        if progress_callback is None:
-            logging.info(
-                f"Downloading {item['name']}: Found {len(segments)} audio segments"
-            )
+        # Get total file size if available
+        total_size = int(response.headers.get("content-length", 0))
 
-        total_segments = len(segments)
+        # Download with progress tracking
+        downloaded = 0
+        chunk_size = 8192
 
-        if max_concurrent_segments == 0:
-            # Sequential download (original behavior)
-            success = download_segments_sequential(
-                segments,
-                mp3_filename,
-                download_headers,
-                item,
-                chapter_index,
-                total_segments,
-                progress_callback,
-            )
-            if not success:
-                return item["name"], False
-        else:
-            # Concurrent download
-            success = download_segments_concurrent(
-                segments,
-                mp3_filename,
-                download_headers,
-                item,
-                chapter_index,
-                total_segments,
-                progress_callback,
-                max_concurrent_segments,
-            )
-            if not success:
-                return item["name"], False
+        with mp3_filename.open("wb") as f:
+            for chunk in response.iter_content(chunk_size=chunk_size):
+                if _shutdown_requested:
+                    if mp3_filename.exists():
+                        mp3_filename.unlink()
+                    return item["name"], False
+
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+
+                    # Update progress
+                    if total_size > 0:
+                        progress_pct = int((downloaded / total_size) * 100)
+                        if progress_callback is None:
+                            if progress_pct % 10 == 0:  # Log every 10%
+                                logging.debug(
+                                    f"Downloaded {progress_pct}% of {item['name']}"
+                                )
+                        else:
+                            progress_callback(
+                                chapter_index,
+                                progress_pct,
+                                downloaded >= total_size,
+                            )
+
+        # Final progress update
+        if progress_callback is not None:
+            progress_callback(chapter_index, 100, True)
 
         # Check result
         file_size = mp3_filename.stat().st_size
@@ -374,7 +152,7 @@ def download_hls_chapter_core(
         return item["name"], False
 
 
-def download_hls_chapter_simple(
+def download_mp3_chapter_simple(
     item: dict,
     download_headers: dict,
     download_folder: Path,
@@ -382,8 +160,8 @@ def download_hls_chapter_simple(
     book_title: str,
     total_chapters: int,
 ) -> tuple[str, bool]:
-    """Download and concatenate a single HLS chapter with simple logging."""
-    return download_hls_chapter_core(
+    """Download a single MP3 chapter with simple logging."""
+    return download_mp3_chapter_core(
         item,
         download_headers,
         download_folder,
@@ -393,24 +171,22 @@ def download_hls_chapter_simple(
     )
 
 
-def download_hls_chapter_with_progress(
+def download_mp3_chapter_with_progress(
     item: dict,
     download_headers: dict,
     download_folder: Path,
     chapter_index: int,
     book_title: str,
     progress_updater: Callable[..., Any],
-    max_concurrent_segments: int = 4,
 ) -> tuple[str, bool]:
-    """Download and concatenate a single HLS chapter with progress updates."""
-    return download_hls_chapter_core(
+    """Download a single MP3 chapter with progress updates."""
+    return download_mp3_chapter_core(
         item,
         download_headers,
         download_folder,
         chapter_index,
         book_title,
         progress_updater,
-        max_concurrent_segments,
     )
 
 
@@ -453,7 +229,7 @@ def _download_chapters_verbose(
 
     def _download_wrapper(chapter_data):
         index, chapter = chapter_data
-        return download_hls_chapter_simple(
+        return download_mp3_chapter_simple(
             chapter, headers, download_folder, index, book_title, total_chapters
         )
 
@@ -524,7 +300,8 @@ def download_all_chapters(
         show_chapter_bars: Show individual chapter progress bars alongside overall progress (default True)
         show_all_chapter_bars: Show all chapter bars at once from the start, including pending chapters (default False)
         hide_completed_bars: Hide completed chapter bars when using dynamic display (default False)
-        max_concurrent_segments: Maximum concurrent segment downloads per chapter (0 = sequential)
+        max_concurrent_segments: Not used for direct MP3 downloads, kept for compatibility
+        interactive: Whether to prompt for input on completion
     """
     utils.setup_colored_logging(verbose)
 
@@ -537,8 +314,7 @@ def download_all_chapters(
             download_folder,
             book_title,
             author,
-            download_hls_chapter_with_progress,  # Pass the download function
-            max_concurrent_segments,
+            download_mp3_chapter_with_progress,  # Pass the download function
             interactive,
             show_all_chapter_bars,
             hide_completed_bars,
@@ -551,8 +327,7 @@ def _download_chapters_with_progress(
     download_folder: Path,
     book_title: str,
     author: str,
-    download_hls_chapter_func: Callable[..., Any],
-    max_concurrent_segments: int = 4,
+    download_chapter_func: Callable[..., Any],
     interactive: bool = True,
     show_all_chapter_bars: bool = False,
     hide_completed_bars: bool = False,
@@ -565,8 +340,7 @@ def _download_chapters_with_progress(
         download_folder: Directory to save MP3 files
         book_title: Book title for display
         author: Author name for display
-        download_hls_chapter_func: Function to download individual chapters
-        max_concurrent_segments: Maximum concurrent segment downloads per chapter
+        download_chapter_func: Function to download individual chapters
         interactive: Whether to prompt for input on completion
         show_all_chapter_bars: Show all chapter bars at once from the start
         hide_completed_bars: Hide completed chapter bars after completion
@@ -699,14 +473,13 @@ def _download_chapters_with_progress(
 
         def download_with_progress(chapter_data):
             index, chapter = chapter_data
-            result = download_hls_chapter_func(
+            result = download_chapter_func(
                 chapter,
                 headers,
                 download_folder,
                 index,
                 book_title,
                 lambda ch_idx, pct, comp: update_progress(ch_idx, pct, comp),
-                max_concurrent_segments,
             )
             chapter_name, success = result
 

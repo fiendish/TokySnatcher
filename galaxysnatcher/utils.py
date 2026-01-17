@@ -232,7 +232,7 @@ def setup_colored_logging(verbose_logging: bool = False) -> None:
 
         # NO log suppression in verbose mode - show ALL logs for debugging
         logging.info(
-            "TokySnatcher VERBOSE logging enabled - ALL logs visible (no suppression)"
+            "GalaxySnatcher VERBOSE logging enabled - ALL logs visible (no suppression)"
         )
     else:
         # For non-verbose mode, suppress all logging output by adding a NullHandler

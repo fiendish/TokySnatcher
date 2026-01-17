@@ -1,10 +1,11 @@
 [project]
-name = "tokysnatcher"
+name = "galaxysnatcher"
 version = "0.5.1"
-description = "A simple audiobook downloader for tokybook.com"
+description = "A simple audiobook downloader for galaxyaudiobook.com"
 readme = "README.md"
 requires-python = ">=3.9,<3.15"
 dependencies = [
+  "beautifulsoup4>=4.12.0",
   "questionary>=2.1.1",
   "requests>=2.32.3",
   "rich",
@@ -16,11 +17,11 @@ classifiers = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/rahaaatul/TokySnatcher"
-"Bug Tracker" = "https://github.com/rahaaatul/TokySnatcher/issues"
+"Homepage" = "https://github.com/dqbd/GalaxySnatcher"
+"Bug Tracker" = "https://github.com/dqbd/GalaxySnatcher/issues"
 
 [project.scripts]
-tokysnatcher = 'tokysnatcher.__main__:main'
+galaxysnatcher = 'galaxysnatcher.__main__:main'
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
